@@ -80,3 +80,26 @@
 | 429788 | 广电 | 黑龙江绥化 | node-111-42-93-105.speedtest.cn:51090 |
 | 3 | 广电 | 重庆 | speedtest1.cqccn.com.prod.hosts.ooklaserver.net:8080 |
 | 1974 | 广电 | 重庆 | speedtest1.cqccn.com:8080 |
+
+固定节点（不在在线列表中，每次都会一起检测）：
+
+| 节点ID | 运营商 | 位置 | 地址 |
+| ------ | ------ | ---- | ---- |
+| NUAA | 教育网 | 南京航空航天大学 | http://speed.nuaa.edu.cn |
+| TONGJI | 教育网 | 上海同济大学 | https://dev.tongji.edu.cn/speedtest |
+| QLU | 教育网 | 山东齐鲁工业大学 | http://speed.qlu.edu.cn |
+| 415157 | 广电 | 陕西咸阳 | node-124-47-2-51.speedtest.cn:51090 |
+
+三网节点（来自 [TcpQuality](https://github.com/ibsgss/TcpQuality)，每次运行时自动获取，只测试下载）：
+
+| 节点ID | 运营商 | 位置 |
+| ------ | ------ | ---- |
+| BJ-CT | 电信 | 北京 |
+| SH-CT | 电信 | 上海 |
+| GD-CT | 电信 | 广东 |
+| BJ-CU | 联通 | 北京 |
+| SH-CU | 联通 | 上海 |
+| GD-CU | 联通 | 广东 |
+| BJ-CM | 移动 | 北京 |
+| SH-CM | 移动 | 上海 |
+| GD-CM | 移动 | 广东 |

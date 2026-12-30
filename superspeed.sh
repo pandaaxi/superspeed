@@ -18,11 +18,14 @@ LIST_URLS=(
 	"https://cdn.jsdelivr.net/gh/spiritLHLS/speedtest.cn-CN-ID@main/CN.csv"
 )
 
+# TcpQuality 项目提供的三网节点（火山引擎 TOS 在各运营商的接入地址），只能测试下载
+TOS_LIST_URL="https://tcpquality.ibsgss.uk/getNodes?format=tsv&scope=tos"
+
 THREADS=8          # 每个节点的并发连接数
 WARMUP=3           # 预热秒数，不计入结果
 MEASURE=7          # 计入结果的秒数
 PROBE_JOBS=16      # 同时检测的节点数
-QUICK_PER_ISP=5    # 三网测速中每个运营商使用的节点数
+QUICK_PER_ISP=5    # 四网测速中每个运营商使用的节点数
 
 LINE="——————————————————————————————————————————————————————————————"
 
@@ -89,6 +92,57 @@ backup_list() {
 LIST
 }
 
+# 在线列表之外的固定节点，每次都会一起检测
+# 以 /backend 结尾的地址为高校公开的 LibreSpeed 测速站
+extra_list() {
+	cat <<'LIST'
+NUAA|教育网|南京航空航天大学|http://speed.nuaa.edu.cn/backend
+TONGJI|教育网|上海同济大学|https://dev.tongji.edu.cn/speedtest/backend
+QLU|教育网|山东齐鲁工业大学|http://speed.qlu.edu.cn/backend
+415157|广电|陕西咸阳|https://node-124-47-2-51.speedtest.cn:51090
+LIST
+}
+
+# 无法获取 TcpQuality 节点时使用的备份，地址格式为 tos://地区/IP
+tos_backup_list() {
+	cat <<'LIST'
+BJ-CT|电信|北京|tos://beijing/42.81.80.86
+SH-CT|电信|上海|tos://shanghai/49.71.97.105
+GD-CT|电信|广东|tos://guangzhou/14.119.66.1
+BJ-CU|联通|北京|tos://beijing/221.194.175.109
+BJ-CU|联通|北京|tos://beijing/119.250.10.0
+SH-CU|联通|上海|tos://shanghai/122.97.126.106
+SH-CU|联通|上海|tos://shanghai/122.97.126.101
+GD-CU|联通|广东|tos://guangzhou/36.249.75.208
+GD-CU|联通|广东|tos://guangzhou/157.255.228.102
+BJ-CM|移动|北京|tos://beijing/120.255.0.180
+SH-CM|移动|上海|tos://shanghai/36.156.86.79
+SH-CM|移动|上海|tos://shanghai/223.109.53.225
+GD-CM|移动|广东|tos://guangzhou/183.232.151.102
+LIST
+}
+
+is_tos() {
+	[[ $1 == tos://* ]]
+}
+
+# 设置节点的实际地址 BASE 和 curl 参数 CURL_ARGS，TOS 节点需要固定连接到指定运营商的 IP
+set_target() {
+	BASE="$1"
+	CURL_ARGS=(-4 -s)
+	if is_tos "$1"; then
+		local region="${1#tos://}" ip="${1##*/}" host
+		region="${region%%/*}"
+		host="probe-bucket-${region}.tos-cn-${region}.volces.com"
+		BASE="https://$host"
+		CURL_ARGS+=(--resolve "$host:443:$ip")
+	fi
+}
+
+is_libre() {
+	[[ $1 == */backend ]]
+}
+
 checkcurl() {
 	command -v curl > /dev/null 2>&1 && return
 	if [[ $EUID -ne 0 ]]; then
@@ -138,6 +192,29 @@ parse_list() {
 		}'
 }
 
+# 转换 TcpQuality 的节点列表，不符合格式的行一律丢弃
+parse_tos() {
+	LC_ALL=C awk -F '\t' '
+		{ sub(/\r$/, "") }
+		$1 != "tos" || $2 != "4" || $6 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { next }
+		{
+			if ($4 == "电信") isp = "CT"; else if ($4 == "联通") isp = "CU"; else if ($4 == "移动") isp = "CM"; else next
+			if ($8 == "tos-cn-beijing.volces.com") { id = "BJ"; loc = "北京"; region = "beijing" }
+			else if ($8 == "tos-cn-shanghai.volces.com") { id = "SH"; loc = "上海"; region = "shanghai" }
+			else if ($8 == "tos-cn-guangzhou.volces.com") { id = "GD"; loc = "广东"; region = "guangzhou" }
+			else next
+			print id "-" isp "|" $4 "|" loc "|tos://" region "/" $6
+		}'
+}
+
+# 追加在线列表之外的节点
+add_extra() {
+	extra_list >> "$WORKDIR/list"
+	curl -fsSL --connect-timeout 5 -m 10 "$TOS_LIST_URL" 2> /dev/null | head -c 200000 | parse_tos | head -n 100 > "$WORKDIR/tos"
+	[[ -s "$WORKDIR/tos" ]] || tos_backup_list > "$WORKDIR/tos"
+	cat "$WORKDIR/tos" >> "$WORKDIR/list"
+}
+
 load_list() {
 	local url
 	echo " 正在获取最新节点列表..."
@@ -145,29 +222,42 @@ load_list() {
 		curl -fsSL --connect-timeout 5 -m 15 "$url" 2> /dev/null | head -c 2000000 | parse_list > "$WORKDIR/list"
 		if [[ $(wc -l < "$WORKDIR/list") -ge 5 ]]; then
 			LIST_INFO="在线列表"
+			add_extra
 			return
 		fi
 	done
 	backup_list > "$WORKDIR/list"
+	add_extra
 	LIST_INFO="内置备份列表 (${BACKUP_DATE})"
 	echo -e " ${YELLOW}在线列表获取失败，使用内置备份列表${PLAIN}"
 }
 
+# 部分节点的 IPv6 地址无响应，因此检测和测速统一使用 IPv4
 # 检测单个节点，可用时输出：延迟|IP:端口|ID|运营商|位置|地址
 probe() {
-	local url="${1##*|}" out body code dns conn ip port
-	out=$(curl -s --connect-timeout 5 -m 8 -w '\n%{http_code} %{time_namelookup} %{time_connect} %{remote_ip} %{remote_port}' "$url/hello" 2> /dev/null | tr -d '\0')
+	local url="${1##*|}" out body code dns conn ip port check="hello" expect="hello*"
+	local ok=200 BASE CURL_ARGS
+	is_libre "$url" && check="empty.php" expect=""
+	set_target "$url"
+	if is_tos "$url"; then
+		check="download/test" expect="*" ok=206
+		CURL_ARGS+=(-r 0-0)
+	fi
+	out=$(curl "${CURL_ARGS[@]}" --connect-timeout 5 -m 8 -w '\n%{http_code} %{time_namelookup} %{time_connect} %{remote_ip} %{remote_port}' "$BASE/$check" 2> /dev/null | tr -d '\0')
 	body="${out%%$'\n'*}"
 	read -r code dns conn ip port <<< "${out##*$'\n'}"
-	[[ $code == 200 && $body == hello* ]] || return
+	# LibreSpeed 的检测页面内容为空，$expect 不加引号以便使用通配符
+	[[ $code == "$ok" && $body == $expect ]] || return
+	# 同一地区同一运营商的 TOS 节点只保留延迟最低的一个
+	is_tos "$url" && ip="tos" port="${1%%|*}"
 	# 丢包会使单次连接时间明显偏高，因此共连接三次，取最低延迟
 	{
-		echo "200 $dns $conn"
+		echo "$ok $dns $conn"
 		for _ in 1 2; do
-			curl -s -o /dev/null --connect-timeout 5 -m 8 -w '%{http_code} %{time_namelookup} %{time_connect}\n' "$url/hello" 2> /dev/null
+			curl "${CURL_ARGS[@]}" -o /dev/null --connect-timeout 5 -m 8 -w '%{http_code} %{time_namelookup} %{time_connect}\n' "$BASE/$check" 2> /dev/null
 		done
-	} | awk -v a="$ip:$port" -v n="$1" '
-		$1 == 200 { ms = ($3 - $2) * 1000; if (!seen++ || ms < min) min = ms }
+	} | awk -v ok="$ok" -v a="$ip:$port" -v n="$1" '
+		$1 == ok { ms = ($3 - $2) * 1000; if (!seen++ || ms < min) min = ms }
 		END { printf "%.2f|%s|%s\n", min, a, n }'
 }
 
@@ -176,8 +266,8 @@ probe_all() {
 	local isp="$1" id op loc url n=0
 	rm -f "$WORKDIR"/probe.*
 	while IFS='|' read -r id op loc url; do
-		if [[ $isp == "三网" ]]; then
-			[[ $op == "电信" || $op == "联通" || $op == "移动" ]] || continue
+		if [[ $isp == "四网" ]]; then
+			[[ $op == "电信" || $op == "联通" || $op == "移动" || $op == "教育网" ]] || continue
 		elif [[ $isp != "*" && $op != "$isp" ]]; then
 			continue
 		fi
@@ -201,10 +291,14 @@ to_mbps() {
 
 # 多个连接同时下载，丢弃预热阶段的数据后统计字节数
 test_download() {
-	local i
+	local i file="download?size=1000000000"
+	local BASE CURL_ARGS
+	set_target "$1"
+	is_libre "$1" && file="garbage.php?ckSize=1000"
+	is_tos "$1" && file="download/test"
 	{
 		for (( i = 0; i < THREADS; i++ )); do
-			curl -fs --connect-timeout 5 -m $((WARMUP + MEASURE + 3)) "$1/download?size=1000000000" 2> /dev/null &
+			curl "${CURL_ARGS[@]}" -f --connect-timeout 5 -m $((WARMUP + MEASURE + 3)) "$BASE/$file" 2> /dev/null &
 		done
 		wait
 	} | {
@@ -219,10 +313,17 @@ test_download() {
 # 多个连接同时上传，通过 curl 进程已读取的字节数统计预热之后的上传量
 test_upload() {
 	local i pid begin end before after total=0
-	local pids=() start=()
+	local pids=() start=() args=(-T "$WORKDIR/zero" "$1/upload")
+	# LibreSpeed 限制单次上传大小，改为在同一连接中连续上传 20MB 的文件
+	if is_libre "$1"; then
+		args=()
+		for (( i = 0; i < 50; i++ )); do
+			args+=(-T "$WORKDIR/zero20" "$1/empty.php")
+		done
+	fi
 	for (( i = 0; i < THREADS; i++ )); do
-		curl -fs -X POST -T "$WORKDIR/zero" -H 'Expect:' -H 'Content-Type: application/octet-stream' \
-			--connect-timeout 5 -m $((WARMUP + MEASURE + 3)) -o /dev/null "$1/upload" > /dev/null 2>&1 &
+		curl -4 -fs -X POST -H 'Expect:' -H 'Content-Type: application/octet-stream' \
+			--connect-timeout 5 -m $((WARMUP + MEASURE + 3)) "${args[@]}" > /dev/null 2>&1 &
 		pids+=($!)
 	done
 	sleep "$WARMUP"
@@ -252,9 +353,10 @@ pad() {
 speed_test() {
 	local latency="$1" id="$3" isp="$4" loc="$5" url="$6" down up
 	down=$(test_download "$url")
-	up=$(test_upload "$url")
+	# TOS 是第三方存储空间，不向其写入数据，因此不测试上传
+	if is_tos "$url"; then up="-"; else up=$(test_upload "$url"); fi
 	printf "${RED}%-8s${YELLOW}%s${GREEN}%s" "$id" "$(pad "$isp" 8)" "$(pad "$loc" 22)"
-	if [[ $down == "0.00" && $up == "0.00" ]]; then
+	if [[ $down == "0.00" && ( $up == "0.00" || $up == "-" ) ]]; then
 		printf "${RED}测试失败${PLAIN}\n"
 	else
 		printf "${CYAN}↑ %-10s${BLUE}↓ %-10s${PURPLE}%-8s${PLAIN}\n" "$up" "$down" "$latency"
@@ -283,11 +385,12 @@ preinfo() {
 }
 
 selecttest() {
-	echo -e "  测速类型:    ${GREEN}0.${PLAIN} 取消测速    ${GREEN}1.${PLAIN} 三网测速    ${GREEN}2.${PLAIN} 详细测速"
+	echo -e "  测速类型:    ${GREEN}0.${PLAIN} 取消测速    ${GREEN}1.${PLAIN} 四网测速    ${GREEN}2.${PLAIN} 详细测速"
 	echo -ne "               ${GREEN}3.${PLAIN} 电信节点    ${GREEN}4.${PLAIN} 联通节点    ${GREEN}5.${PLAIN} 移动节点"
+	echo -ne "\n               ${GREEN}6.${PLAIN} 教育网节点"
 	while :; do echo
 		read -rp "  请输入数字选择测速类型: " selection || exit 1
-		if [[ ! $selection =~ ^[0-5]$ ]]; then
+		if [[ ! $selection =~ ^[0-6]$ ]]; then
 			echo -ne "  ${RED}输入错误${PLAIN}, 请输入正确的数字!"
 		else
 			break
@@ -299,11 +402,12 @@ runtest() {
 	local start time isp limit=0 scope isps
 	case "$selection" in
 		0) exit 0 ;;
-		1) scope="三网"; isps="电信 联通 移动"; limit=$QUICK_PER_ISP ;;
+		1) scope="四网"; isps="电信 联通 移动 教育网"; limit=$QUICK_PER_ISP ;;
 		2) scope="*" ;;
 		3) scope="电信"; isps="电信" ;;
 		4) scope="联通"; isps="联通" ;;
 		5) scope="移动"; isps="移动" ;;
+		6) scope="教育网"; isps="教育网" ;;
 	esac
 
 	echo "$LINE"
@@ -313,7 +417,7 @@ runtest() {
 	probe_all "$scope"
 	echo " 节点来源: ${LIST_INFO} | 检测地址: ${PROBED} 个 | 可用节点: ${ALIVE} 个"
 	if [[ $selection == 2 ]]; then
-		isps="电信 联通 移动 $(awk -F '|' '$4 != "电信" && $4 != "联通" && $4 != "移动" && !seen[$4]++ { print $4 }' "$WORKDIR/alive" | tr '\n' ' ')"
+		isps="电信 联通 移动 教育网 $(awk -F '|' '$4 != "电信" && $4 != "联通" && $4 != "移动" && $4 != "教育网" && !seen[$4]++ { print $4 }' "$WORKDIR/alive" | tr '\n' ' ')"
 	fi
 
 	echo "$LINE"
@@ -332,7 +436,7 @@ runtest() {
 	fi
 	echo "  当前时间: $(TZ=UTC-8 date '+%Y-%m-%d %H:%M:%S')"
 	if [[ $selection == 1 ]]; then
-		echo -e "  ${GREEN}# 三网测速中每个运营商最多测试延迟最低的 ${QUICK_PER_ISP} 个节点，${PLAIN}"
+		echo -e "  ${GREEN}# 四网测速中每个运营商最多测试延迟最低的 ${QUICK_PER_ISP} 个节点，${PLAIN}"
 		echo -e "  ${GREEN}# 如果需要测试全部可用节点，请选择详细测速或单独的运营商${PLAIN}"
 	fi
 	[[ $TESTED -gt 0 ]]
@@ -351,6 +455,7 @@ runall() {
 	trap cleanup EXIT
 	trap 'echo; exit 130' INT TERM
 	truncate -s 1G "$WORKDIR/zero"    # 稀疏文件，不占用磁盘空间
+	truncate -s 20M "$WORKDIR/zero20"
 	[[ -t 1 ]] && clear
 	preinfo
 	selecttest
