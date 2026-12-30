@@ -9,571 +9,352 @@ PURPLE="\033[0;35m"
 CYAN='\033[0;36m'
 PLAIN='\033[0m'
 
-checkroot(){
-	[[ $EUID -ne 0 ]] && echo -e "${RED}请使用 root 用户运行本脚本！${PLAIN}" && exit 1
-}
+SCRIPT_DATE="2026/12/30"
+BACKUP_DATE="2026/12/30"
 
-checksystem() {
-	if [ -f /etc/redhat-release ]; then
-	    release="centos"
-	elif cat /etc/issue | grep -Eqi "debian"; then
-	    release="debian"
-	elif cat /etc/issue | grep -Eqi "ubuntu"; then
-	    release="ubuntu"
-	elif cat /etc/issue | grep -Eqi "centos|red hat|redhat"; then
-	    release="centos"
-	elif cat /proc/version | grep -Eqi "debian"; then
-	    release="debian"
-	elif cat /proc/version | grep -Eqi "ubuntu"; then
-	    release="ubuntu"
-	elif cat /proc/version | grep -Eqi "centos|red hat|redhat"; then
-	    release="centos"
-	fi
-}
+# 节点列表来源，按顺序尝试，全部失败时使用脚本内置的备份列表
+LIST_URLS=(
+	"https://raw.githubusercontent.com/spiritLHLS/speedtest.cn-CN-ID/main/CN.csv"
+	"https://cdn.jsdelivr.net/gh/spiritLHLS/speedtest.cn-CN-ID@main/CN.csv"
+)
 
-checkpython() {
-	if  [ ! -e '/usr/bin/python' ]; then
-	        echo "正在安装 Python"
-	            if [ "${release}" == "centos" ]; then
-	            		yum update > /dev/null 2>&1
-	                    yum -y install python > /dev/null 2>&1
-	                else
-	                	apt-get update > /dev/null 2>&1
-	                    apt-get -y install python > /dev/null 2>&1
-	                fi
-	        
-	fi
+THREADS=8          # 每个节点的并发连接数
+WARMUP=3           # 预热秒数，不计入结果
+MEASURE=7          # 计入结果的秒数
+PROBE_JOBS=16      # 同时检测的节点数
+QUICK_PER_ISP=5    # 三网测速中每个运营商使用的节点数
+
+LINE="——————————————————————————————————————————————————————————————"
+
+# 每行格式：ID|运营商|位置|地址
+backup_list() {
+	cat <<'LIST'
+427880|电信|江苏南京５Ｇ|http://5gnanjing.speedtest.jsinfo.net:8080
+414947|电信|江苏镇江５Ｇ|http://5gzhenjiang.speedtest.jsinfo.net:8080
+424509|电信|江苏苏州|http://4gsuzhou1.speedtest.jsinfo.net:8080
+413712|电信|江苏镇江５Ｇ|https://5gzhenjiang.speedtest.jsinfo.net.prod.hosts.ooklaserver.net:8080
+412835|教育网|江苏苏州|https://speedtest.dukekunshan.edu.cn:8080
+412074|电信|江苏苏州|https://4gsuzhou1.speedtest.jsinfo.net.prod.hosts.ooklaserver.net:8080
+430074|联通|浙江杭州|https://node-124-160-78-98.speedtest.cn:51090
+429934|华数|浙江杭州|http://speedtest.wasu.cn:8080
+429982|华数|浙江杭州|https://speedtest.wasu.cn.prod.hosts.ooklaserver.net:8080
+429798|电信|浙江杭州|http://cesu-hz.zjtelecom.com.cn:8080
+429697|电信|浙江杭州|https://cesu-hz.zjtelecom.com.cn.prod.hosts.ooklaserver.net:8080
+429799|电信|浙江宁波|http://cesu-nb.zjtelecom.com.cn:8080
+429723|电信|浙江宁波|https://cesu-nb.zjtelecom.com.cn.prod.hosts.ooklaserver.net:8080
+429244|电信|湖北武汉５Ｇ|https://node-59-175-206-86.speedtest.cn:51090
+408038|电信|湖北武汉５Ｇ|https://vipspeedtest8.wuhan.net.cn:8080
+430051|联通|福建福州５Ｇ|https://node-36-250-1-90.speedtest.cn:51090
+408202|电信|河南新乡|https://node-219-150-218-123.speedtest.cn:51090
+429766|联通|辽宁大连|https://node-124-93-198-18.speedtest.cn:51090
+415123|联通|山西太原|https://node-218-26-162-114.speedtest.cn:51090
+408042|电信|四川成都|http://speedtest1.sc.189.cn.prod.hosts.ooklaserver.net:8080
+411622|电信|四川成都|http://speedtest1.sc.189.cn:8080
+430054|联通|四川成都|https://cuscspeed.169ol.com.prod.hosts.ooklaserver.net:8080
+430027|电信|甘肃兰州|https://node-125-76-88-10.speedtest.cn:51090
+429238|电信|湖北武汉|https://node-58-49-35-34.speedtest.cn:51090
+429787|广电|黑龙江绥化|https://node-111-42-93-106.speedtest.cn:51090
+429788|广电|黑龙江绥化|https://node-111-42-93-105.speedtest.cn:51090
+430077|联通|四川绵阳|http://mycuspeed.169ol.com:8080
+429753|电信|湖南长沙５Ｇ|http://hntelecom5g.cn:8080
+3|广电|重庆|https://speedtest1.cqccn.com.prod.hosts.ooklaserver.net:8080
+1974|广电|重庆|http://speedtest1.cqccn.com:8080
+1986|电信|上海|https://speedtest1.online.sh.cn:8080
+433255|联通|四川南充|https://node-221-10-136-162.speedtest.cn:51090
+433312|联通|上海５Ｇ|http://5g.shunicomtest.com:8088
+425258|联通|天津|http://speedtest3.online.tj.cn:8080
+429734|联通|上海５Ｇ|https://5g.shunicomtest.com.prod.hosts.ooklaserver.net:8088
+414970|联通|北京|http://beijing.unicomtest.com.prod.hosts.ooklaserver.net:8080
+415060|联通|北京|https://beijing.unicomtest.com:8080
+429248|移动|浙江杭州|http://speedtest.139play.com:8080
+429180|移动|浙江杭州|https://speedtest.139play.com.prod.hosts.ooklaserver.net:8080
+433577|联通|四川成都|http://cuscspeed.169ol.com:8080
+433579|移动|江苏南京|https://speedtest.jsqiuying.com:8080
+2034|联通|福建福州|http://36.250.1.90:8080
+412751|联通|辽宁沈阳|https://node-218-25-6-190.speedtest.cn:51090
+429738|电信|江苏扬州|https://node-117-91-186-195.speedtest.cn:51090
+433652|移动|福建福州|http://csfw.fj.chinamobile.com:8080
+407806|联通|上海５Ｇ|https://5g.shunicomtest.com.prod.hosts.ooklaserver.net:8080
+403958|联通|上海５Ｇ|http://5g.shunicomtest.com:8080
+433654|移动|江苏南京|http://speedtest.jsqiuying.com.prod.hosts.ooklaserver.net:8080
+433656|移动|福建福州|https://csfw.fj.chinamobile.com.prod.hosts.ooklaserver.net:8080
+433663|移动|四川成都|https://node-112-45-112-83.speedtest.cn:51090
+433666|联通|四川绵阳|http://mycuspeed.169ol.com.prod.hosts.ooklaserver.net:8080
+414017|移动|四川成都|https://speedtest1.sc.chinamobile.com:8080
+433671|联通|上海|http://mobile.shunicomtest.com:8080
+433670|联通|上海|https://server-24447.prod.hosts.ooklaserver.net:8080
+433672|联通|上海|https://mobile.shunicomtest.com.prod.hosts.ooklaserver.net:8080
+415111|移动|江苏南京５Ｇ|https://node-183-213-92-194.speedtest.cn:51090
+415112|移动|江苏南京５Ｇ|https://node-183-213-92-198.speedtest.cn:51090
+LIST
 }
 
 checkcurl() {
-	if  [ ! -e '/usr/bin/curl' ]; then
-	        echo "正在安装 Curl"
-	            if [ "${release}" == "centos" ]; then
-	                yum update > /dev/null 2>&1
-	                yum -y install curl > /dev/null 2>&1
-	            else
-	                apt-get update > /dev/null 2>&1
-	                apt-get -y install curl > /dev/null 2>&1
-	            fi
+	command -v curl > /dev/null 2>&1 && return
+	if [[ $EUID -ne 0 ]]; then
+		echo -e "${RED}缺少 curl，请先安装，或使用 root 用户运行本脚本！${PLAIN}"
+		exit 1
+	fi
+	echo "正在安装 Curl"
+	if command -v apt-get > /dev/null 2>&1; then
+		apt-get update > /dev/null 2>&1
+		apt-get -y install curl > /dev/null 2>&1
+	elif command -v dnf > /dev/null 2>&1; then
+		dnf -y install curl > /dev/null 2>&1
+	elif command -v yum > /dev/null 2>&1; then
+		yum -y install curl > /dev/null 2>&1
+	fi
+	if ! command -v curl > /dev/null 2>&1; then
+		echo -e "${RED}curl 安装失败，请手动安装后重试！${PLAIN}"
+		exit 1
 	fi
 }
 
-checkwget() {
-	if  [ ! -e '/usr/bin/wget' ]; then
-	        echo "正在安装 Wget"
-	            if [ "${release}" == "centos" ]; then
-	                yum update > /dev/null 2>&1
-	                yum -y install wget > /dev/null 2>&1
-	            else
-	                apt-get update > /dev/null 2>&1
-	                apt-get -y install wget > /dev/null 2>&1
-	            fi
-	fi
+# 把在线 CSV 转换为内部格式。列表来自第三方，不符合格式的行一律丢弃
+parse_list() {
+	LC_ALL=C awk -F ',' '
+		function cjk(s) { return s ~ /^([\344-\351][\200-\277][\200-\277])+$/ }
+		{ sub(/\r$/, "") }
+		NR == 1 { sub(/^\357\273\277/, ""); for (i = 1; i <= NF; i++) col[$i] = i; next }
+		!(("id" in col) && ("host" in col) && ("operator" in col) && ("province" in col) && ("city" in col) && ("pingUrl" in col)) { exit }
+		{
+			id = $col["id"]; host = $col["host"]; isp = $col["operator"]
+			prov = $col["province"]; city = $col["city"]
+			if (id !~ /^[0-9]+$/ || host !~ /^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$/) next
+			if (("active" in col) && $col["active"] == "0") next
+
+			# 修正列表中标注错误的节点
+			if (host ~ /shunicomtest\.com/) { isp = "联通"; prov = city = "上海" }
+			if (host ~ /^5gzhenjiang\./) { prov = "江苏"; city = "镇江" }
+			if (host ~ /^4gsuzhou/) { prov = "江苏"; city = "苏州" }
+
+			if (!cjk(isp) || !cjk(prov) || !cjk(city)) next
+			if (isp ~ /广电$/) isp = "广电"
+			sub(/省$/, "", prov); sub(/市$/, "", prov); sub(/市$/, "", city)
+			loc = (prov == city) ? city : prov city
+			if (("sponsor" in col) && $col["sponsor"] ~ /5G/ || host ~ /^5g|5g\./) loc = loc "５Ｇ"
+			scheme = ($col["pingUrl"] ~ /^https:/) ? "https" : "http"
+			print id "|" isp "|" loc "|" scheme "://" host
+		}'
 }
 
-checkspeedtest() {
-	if  [ ! -e './speedtest-cli/speedtest' ]; then
-		echo "正在安装 Speedtest-cli"
-		#wget --no-check-certificate -qO speedtest.tgz https://bintray.com/ookla/download/download_file?file_path=ookla-speedtest-1.0.0-$(uname -m)-linux.tgz > /dev/null 2>&1
-		wget --no-check-certificate -qO speedtest.tgz https://filedown.me/Linux/Tool/speedtest_cli/ookla-speedtest-1.0.0-$(uname -m)-linux.tgz > /dev/null 2>&1
-	fi
-	mkdir -p speedtest-cli && tar zxvf speedtest.tgz -C ./speedtest-cli/ > /dev/null 2>&1 && chmod a+rx ./speedtest-cli/speedtest
-}
-
-speed_test(){
-	speedLog="./speedtest.log"
-	true > $speedLog
-		speedtest-cli/speedtest -p no -s $1 --accept-license --accept-gdpr > $speedLog 2>&1
-		is_upload=$(cat $speedLog | grep 'Upload')
-		if [[ ${is_upload} ]]; then
-	        local REDownload=$(cat $speedLog | awk -F ' ' '/Download/{print $3}')
-	        local reupload=$(cat $speedLog | awk -F ' ' '/Upload/{print $3}')
-	        local relatency=$(cat $speedLog | awk -F ' ' '/Latency/{print $2}')
-	        
-			local nodeID=$1
-			local nodeLocation=$2
-			local nodeISP=$3
-			
-			strnodeLocation="${nodeLocation}　　　　　　"
-			LANG=C
-			#echo $LANG
-			
-			temp=$(echo "${REDownload}" | awk -F ' ' '{print $1}')
-	        if [[ $(awk -v num1=${temp} -v num2=0 'BEGIN{print(num1>num2)?"1":"0"}') -eq 1 ]]; then
-	        	printf "${RED}%-6s${YELLOW}%s%s${GREEN}%-24s${CYAN}%s%-10s${BLUE}%s%-10s${PURPLE}%-8s${PLAIN}\n" "${nodeID}"  "${nodeISP}" "|" "${strnodeLocation:0:24}" "↑ " "${reupload}" "↓ " "${REDownload}" "${relatency}" | tee -a $log
-			fi
-		else
-	        local cerror="ERROR"
+load_list() {
+	local url
+	echo " 正在获取最新节点列表..."
+	for url in "${LIST_URLS[@]}"; do
+		curl -fsSL --connect-timeout 5 -m 15 "$url" 2> /dev/null | head -c 2000000 | parse_list > "$WORKDIR/list"
+		if [[ $(wc -l < "$WORKDIR/list") -ge 5 ]]; then
+			LIST_INFO="在线列表"
+			return
 		fi
+	done
+	backup_list > "$WORKDIR/list"
+	LIST_INFO="内置备份列表 (${BACKUP_DATE})"
+	echo -e " ${YELLOW}在线列表获取失败，使用内置备份列表${PLAIN}"
+}
+
+# 检测单个节点，可用时输出：延迟|IP:端口|ID|运营商|位置|地址
+probe() {
+	local url="${1##*|}" out body code dns conn ip port
+	out=$(curl -s --connect-timeout 5 -m 8 -w '\n%{http_code} %{time_namelookup} %{time_connect} %{remote_ip} %{remote_port}' "$url/hello" 2> /dev/null | tr -d '\0')
+	body="${out%%$'\n'*}"
+	read -r code dns conn ip port <<< "${out##*$'\n'}"
+	[[ $code == 200 && $body == hello* ]] || return
+	# 丢包会使单次连接时间明显偏高，因此共连接三次，取最低延迟
+	{
+		echo "200 $dns $conn"
+		for _ in 1 2; do
+			curl -s -o /dev/null --connect-timeout 5 -m 8 -w '%{http_code} %{time_namelookup} %{time_connect}\n' "$url/hello" 2> /dev/null
+		done
+	} | awk -v a="$ip:$port" -v n="$1" '
+		$1 == 200 { ms = ($3 - $2) * 1000; if (!seen++ || ms < min) min = ms }
+		END { printf "%.2f|%s|%s\n", min, a, n }'
+}
+
+# 检测所选运营商（* 为全部）的节点，跳过无响应的节点和指向同一服务器的重复地址
+probe_all() {
+	local isp="$1" id op loc url n=0
+	rm -f "$WORKDIR"/probe.*
+	while IFS='|' read -r id op loc url; do
+		if [[ $isp == "三网" ]]; then
+			[[ $op == "电信" || $op == "联通" || $op == "移动" ]] || continue
+		elif [[ $isp != "*" && $op != "$isp" ]]; then
+			continue
+		fi
+		n=$((n + 1))
+		probe "$id|$op|$loc|$url" > "$WORKDIR/probe.$n" < /dev/null &
+		(( n % PROBE_JOBS == 0 )) && wait
+	done < "$WORKDIR/list"
+	wait
+	PROBED=$n
+	cat "$WORKDIR"/probe.* 2> /dev/null | sort -t '|' -k1,1n | awk -F '|' '!seen[$2]++' > "$WORKDIR/alive"
+	ALIVE=$(wc -l < "$WORKDIR/alive")
+}
+
+now_ms() {
+	echo $(( $(date +%s%N) / 1000000 ))
+}
+
+to_mbps() {
+	awk -v b="$1" -v ms="$2" 'BEGIN { if (ms > 0) printf "%.2f", b * 8 / ms / 1000; else print "0.00" }'
+}
+
+# 多个连接同时下载，丢弃预热阶段的数据后统计字节数
+test_download() {
+	local i
+	{
+		for (( i = 0; i < THREADS; i++ )); do
+			curl -fs --connect-timeout 5 -m $((WARMUP + MEASURE + 3)) "$1/download?size=1000000000" 2> /dev/null &
+		done
+		wait
+	} | {
+		timeout "$WARMUP" cat > /dev/null
+		local begin bytes
+		begin=$(now_ms)
+		bytes=$(timeout "$MEASURE" cat | wc -c)
+		to_mbps "$bytes" $(( $(now_ms) - begin ))
+	}
+}
+
+# 多个连接同时上传，通过 curl 进程已读取的字节数统计预热之后的上传量
+test_upload() {
+	local i pid begin end before after total=0
+	local pids=() start=()
+	for (( i = 0; i < THREADS; i++ )); do
+		curl -fs -X POST -T "$WORKDIR/zero" -H 'Expect:' -H 'Content-Type: application/octet-stream' \
+			--connect-timeout 5 -m $((WARMUP + MEASURE + 3)) -o /dev/null "$1/upload" > /dev/null 2>&1 &
+		pids+=($!)
+	done
+	sleep "$WARMUP"
+	begin=$(now_ms)
+	for i in "${!pids[@]}"; do
+		start[i]=$(awk '/^rchar/ { print $2 }' "/proc/${pids[i]}/io" 2> /dev/null)
+	done
+	sleep "$MEASURE"
+	end=$(now_ms)
+	for i in "${!pids[@]}"; do
+		before=${start[i]}
+		after=$(awk '/^rchar/ { print $2 }' "/proc/${pids[i]}/io" 2> /dev/null)
+		[[ -n $before && -n $after ]] && total=$((total + after - before))
+	done
+	kill "${pids[@]}" 2> /dev/null
+	wait "${pids[@]}" 2> /dev/null
+	to_mbps "$total" $((end - begin))
+}
+
+# 用空格补齐到指定的显示宽度，汉字和全角字符占两格
+pad() {
+	local LC_ALL=C text="$1" bytes
+	bytes=${#text}
+	printf '%s%*s' "$text" $(( $2 > bytes / 3 * 2 ? $2 - bytes / 3 * 2 : 0 )) ''
+}
+
+speed_test() {
+	local latency="$1" id="$3" isp="$4" loc="$5" url="$6" down up
+	down=$(test_download "$url")
+	up=$(test_upload "$url")
+	printf "${RED}%-8s${YELLOW}%s${GREEN}%s" "$id" "$(pad "$isp" 8)" "$(pad "$loc" 22)"
+	if [[ $down == "0.00" && $up == "0.00" ]]; then
+		printf "${RED}测试失败${PLAIN}\n"
+	else
+		printf "${CYAN}↑ %-10s${BLUE}↓ %-10s${PURPLE}%-8s${PLAIN}\n" "$up" "$down" "$latency"
+		TESTED=$((TESTED + 1))
+	fi
+}
+
+# 测试某个运营商的节点，第二个参数为数量上限（0 为不限）
+test_isp() {
+	local isp="$1" limit="$2" latency addr id op loc url n=0
+	while IFS='|' read -r latency addr id op loc url <&3; do
+		[[ $op == "$isp" ]] || continue
+		n=$((n + 1))
+		(( limit > 0 && n > limit )) && break
+		speed_test "$latency" "$addr" "$id" "$op" "$loc" "$url"
+	done 3< "$WORKDIR/alive"
+	[[ $n -eq 0 ]] && echo -e "${YELLOW}${isp}: 当前没有可以连接的节点${PLAIN}"
 }
 
 preinfo() {
-	echo "——————————————————————————————————————————————————————————"
+	echo "$LINE"
 	echo " SuperSpeed 全面测速修复版. By UXH & ernisn & oooldking"
-	echo " 节点更新: 2022/11/28 | 脚本更新: 2022/11/28"
-	echo " Github: https://github.com/uxh/superspeed"
-	echo "——————————————————————————————————————————————————————————"
+	echo " 节点更新: 每次运行时自动获取 | 脚本更新: ${SCRIPT_DATE}"
+	echo " Github: https://github.com/pandaaxi/superspeed"
+	echo "$LINE"
 }
 
 selecttest() {
 	echo -e "  测速类型:    ${GREEN}0.${PLAIN} 取消测速    ${GREEN}1.${PLAIN} 三网测速    ${GREEN}2.${PLAIN} 详细测速"
 	echo -ne "               ${GREEN}3.${PLAIN} 电信节点    ${GREEN}4.${PLAIN} 联通节点    ${GREEN}5.${PLAIN} 移动节点"
 	while :; do echo
-			read -p "  请输入数字选择测速类型: " selection
-			if [[ ! $selection =~ ^[1-5]$ ]]; then
-					echo -ne "  ${RED}输入错误${PLAIN}, 请输入正确的数字!"
-			else
-					break   
-			fi
+		read -rp "  请输入数字选择测速类型: " selection || exit 1
+		if [[ ! $selection =~ ^[0-5]$ ]]; then
+			echo -ne "  ${RED}输入错误${PLAIN}, 请输入正确的数字!"
+		else
+			break
+		fi
 	done
 }
 
 runtest() {
-	[[ ${selection} == 0 ]] && exit 1
+	local start time isp limit=0 scope isps
+	case "$selection" in
+		0) exit 0 ;;
+		1) scope="三网"; isps="电信 联通 移动"; limit=$QUICK_PER_ISP ;;
+		2) scope="*" ;;
+		3) scope="电信"; isps="电信" ;;
+		4) scope="联通"; isps="联通" ;;
+		5) scope="移动"; isps="移动" ;;
+	esac
 
-	if [[ ${selection} == 1 ]]; then
-		echo "——————————————————————————————————————————————————————————"
-		echo "ID    测速服务器信息       上传/Mbps   下载/Mbps   延迟/ms"
-		start=$(date +%s) 
-
-		speed_test '27377' '北京５Ｇ' '电信'
-		speed_test '28946' '重庆５Ｇ' '电信'
-		# speed_test '19076' '重庆' '电信'
-		speed_test '3633'  '上海' '电信'
-		speed_test '34115' '天津５Ｇ' '电信'
-		# speed_test '35722' '天津' '电信'
-		speed_test '17145' '安徽合肥５Ｇ' '电信'
-		speed_test '3973'  '甘肃兰州' '电信'
-		speed_test '27594' '广东广州５Ｇ' '电信'
-		speed_test '27810' '广西南宁' '电信'
-		speed_test '41355' '河南郑州５Ｇ' '电信'
-		speed_test '29353' '湖北武汉５Ｇ' '电信'
-		# speed_test '23844' '湖北武汉' '电信'
-		speed_test '28225' '湖南长沙５Ｇ' '电信'
-		# speed_test '5317'  '江苏连云港５Ｇ' '电信'
-		speed_test '26352' '江苏南京５Ｇ' '电信'
-		# speed_test '5396'  '江苏苏州５Ｇ' '电信'
-		# speed_test '36663' '江苏镇江５Ｇ' '电信'
-		speed_test '34988' '辽宁沈阳５Ｇ' '电信'
-		speed_test '29026' '四川成都' '电信'
-		# speed_test '29071' '四川成都' '电信'
-		speed_test '27575' '新疆乌鲁木齐' '电信'
-		speed_test '7509'  '浙江杭州' '电信'
-		speed_test '24012' '内蒙古呼和浩特' '电信'
-
-		speed_test '5145'  '北京' '联通'
-		# speed_test '5505'  '北京' '联通'
-		# speed_test '43752' '北京' '联通'
-		speed_test '31985' '重庆' '联通'
-		speed_test '24447' '上海５Ｇ' '联通'
-		# speed_test '21005' '上海' '联通'
-		speed_test '27154' '天津５Ｇ' '联通'
-		speed_test '5724'  '安徽合肥' '联通'
-		speed_test '4884'  '福建福州' '联通'
-		speed_test '4690'  '甘肃兰州' '联通'
-		speed_test '26678' '广东广州５Ｇ' '联通'
-		# speed_test '16192' '广东深圳' '联通'
-		speed_test '36646' '河南郑州５Ｇ' '联通'
-		speed_test '41009' '湖北武汉５Ｇ' '联通'
-		# speed_test '5485'  '湖北武汉' '联通'
-		speed_test '4870'  '湖南长沙' '联通'
-		# speed_test '26677' '湖南株洲' '联通'
-		speed_test '9484'  '吉林长春' '联通'
-		speed_test '13704' '江苏南京' '联通'
-		# speed_test '45170' '江苏无锡' '联通'
-		speed_test '54625' '江西南昌' '联通'
-		speed_test '37235' '辽宁沈阳' '联通'
-		speed_test '26180' '山东济南５Ｇ' '联通'
-		# speed_test '5039'  '山东济南' '联通'
-		speed_test '4863'  '陕西西安' '联通'
-		speed_test '2461'  '四川成都' '联通'
-		speed_test '5103'  '云南昆明' '联通'
-		speed_test '5509'  '宁夏银川' '联通'
-		speed_test '6144'  '新疆乌鲁木齐' '联通'
-
-		speed_test '25858' '北京' '移动'
-		speed_test '17584' '重庆' '移动'
-		speed_test '25637' '上海５Ｇ' '移动'
-		# speed_test '30154' '上海' '移动'
-		speed_test '17184' '天津５Ｇ' '移动'
-		speed_test '26404' '安徽合肥５Ｇ' '移动'
-		speed_test '16171' '福建福州' '移动'
-		# speed_test '16145' '甘肃兰州' '移动'
-		speed_test '6611'  '广东广州' '移动'
-		# speed_test '4515'  '广东深圳' '移动'
-		# speed_test '31520' '广东中山' '移动'
-		# speed_test '15863' '广西南宁' '移动'
-		# speed_test '16398' '贵州贵阳' '移动'
-		# speed_test '16503' '海南海口' '移动'
-		speed_test '17223' '河北石家庄' '移动'
-		speed_test '26331' '河南郑州５Ｇ' '移动'
-		# speed_test '41910' '河南郑州５Ｇ' '移动'
-		# speed_test '44176' '河南郑州' '移动'
-		speed_test '28491' '湖南长沙５Ｇ' '移动'
-		# speed_test '16375' '吉林长春' '移动'
-		# speed_test '21845' '江苏常州５Ｇ' '移动'
-		# speed_test '32291' '江苏常州５Ｇ' '移动'
-		speed_test '27249' '江苏南京５Ｇ' '移动'
-		# speed_test '40131' '江苏苏州５Ｇ' '移动'
-		# speed_test '26850' '江苏无锡５Ｇ' '移动'
-		# speed_test '17320' '江苏镇江５Ｇ' '移动'
-		# speed_test '25883' '江西南昌５Ｇ' '移动'
-		# speed_test '25728' '辽宁大连' '移动'
-		speed_test '16167' '辽宁沈阳' '移动'
-		# speed_test '26940' '宁夏银川' '移动'
-		# speed_test '31815' '宁夏银川' '移动'
-		# speed_test '29083' '青海西宁５Ｇ' '移动'
-		speed_test '25881' '山东济南５Ｇ' '移动'
-		# speed_test '27151' '山东临沂５Ｇ' '移动'
-		# speed_test '27100' '山东青岛５Ｇ' '移动'
-		speed_test '26501' '山西太原５Ｇ' '移动'
-		speed_test '29105' '陕西西安５Ｇ' '移动'
-		# speed_test '26380' '陕西西安' '移动'
-		speed_test '4575'  '四川成都' '移动'
-		# speed_test '24337' '四川成都' '移动'
-		# speed_test '26728' '云南昆明' '移动'
-		# speed_test '18444' '西藏拉萨' '移动'
-		# speed_test '17222' '新疆阿勒泰' '移动'
-		# speed_test '17227' '新疆和田' '移动'
-		# speed_test '17245' '新疆喀什' '移动'
-		# speed_test '26938' '新疆乌鲁木齐５Ｇ' '移动'
-		# speed_test '16858' '新疆乌鲁木齐' '移动'
-		speed_test '4647'  '浙江杭州' '移动'
-		# speed_test '6715'  '浙江宁波５Ｇ' '移动'
-		speed_test '26656' '黑龙江哈尔滨' '移动'
-		# speed_test '30232' '内蒙古呼和浩特５Ｇ' '移动'
-		# speed_test '27019' '内蒙古呼和浩特' '移动'
-		# speed_test '30293' '内蒙古通辽５Ｇ' '移动'
-
-		end=$(date +%s)  
-		rm -rf speedtest*
-		echo "——————————————————————————————————————————————————————————"
-		time=$(( $end - $start ))
-		if [[ $time -gt 60 ]]; then
-			min=$(expr $time / 60)
-			sec=$(expr $time % 60)
-			echo -ne "  测试完成, 本次测速耗时: ${min} 分 ${sec} 秒"
-		else
-			echo -ne "  测试完成, 本次测速耗时: ${time} 秒"
-		fi
-		echo -ne "\n  当前时间: "
-		echo $(TZ=UTC-8 date +%Y-%m-%d" "%H:%M:%S)
-		echo -e "  ${GREEN}# 三网测速中为避免节点数不均及测试过久，每部分未使用所${PLAIN}"
-		echo -e "  ${GREEN}# 有节点，如果需要使用全部节点，可分别选择三网节点检测${PLAIN}"
+	echo "$LINE"
+	start=$(date +%s)
+	load_list
+	echo " 正在检测节点是否可用..."
+	probe_all "$scope"
+	echo " 节点来源: ${LIST_INFO} | 检测地址: ${PROBED} 个 | 可用节点: ${ALIVE} 个"
+	if [[ $selection == 2 ]]; then
+		isps="电信 联通 移动 $(awk -F '|' '$4 != "电信" && $4 != "联通" && $4 != "移动" && !seen[$4]++ { print $4 }' "$WORKDIR/alive" | tr '\n' ' ')"
 	fi
 
-	if [[ ${selection} == 2 ]]; then
-		echo "——————————————————————————————————————————————————————————"
-		echo "ID    测速服务器信息       上传/Mbps   下载/Mbps   延迟/ms"
-		start=$(date +%s) 
+	echo "$LINE"
+	echo "ID      运营商  位置                  上传/Mbps   下载/Mbps   延迟/ms"
+	TESTED=0
+	for isp in $isps; do
+		test_isp "$isp" "$limit"
+	done
 
-		speed_test '27377' '北京５Ｇ' '电信'
-		speed_test '28946' '重庆５Ｇ' '电信'
-		speed_test '19076' '重庆' '电信'
-		speed_test '3633'  '上海' '电信'
-		speed_test '34115' '天津５Ｇ' '电信'
-		speed_test '35722' '天津' '电信'
-		speed_test '17145' '安徽合肥５Ｇ' '电信'
-		speed_test '3973'  '甘肃兰州' '电信'
-		speed_test '27594' '广东广州５Ｇ' '电信'
-		speed_test '27810' '广西南宁' '电信'
-		speed_test '41355' '河南郑州５Ｇ' '电信'
-		speed_test '29353' '湖北武汉５Ｇ' '电信'
-		speed_test '23844' '湖北武汉' '电信'
-		speed_test '28225' '湖南长沙５Ｇ' '电信'
-		speed_test '5317'  '江苏连云港５Ｇ' '电信'
-		speed_test '26352' '江苏南京５Ｇ' '电信'
-		speed_test '5396'  '江苏苏州５Ｇ' '电信'
-		speed_test '36663' '江苏镇江５Ｇ' '电信'
-		speed_test '34988' '辽宁沈阳５Ｇ' '电信'
-		speed_test '29026' '四川成都' '电信'
-		speed_test '29071' '四川成都' '电信'
-		speed_test '27575' '新疆乌鲁木齐' '电信'
-		speed_test '7509'  '浙江杭州' '电信'
-		speed_test '24012' '内蒙古呼和浩特' '电信'
-
-		speed_test '5145'  '北京' '联通'
-		speed_test '5505'  '北京' '联通'
-		speed_test '43752' '北京' '联通'
-		speed_test '31985' '重庆' '联通'
-		speed_test '24447' '上海５Ｇ' '联通'
-		speed_test '21005' '上海' '联通'
-		speed_test '27154' '天津５Ｇ' '联通'
-		speed_test '5724'  '安徽合肥' '联通'
-		speed_test '4884'  '福建福州' '联通'
-		speed_test '4690'  '甘肃兰州' '联通'
-		speed_test '26678' '广东广州５Ｇ' '联通'
-		speed_test '16192' '广东深圳' '联通'
-		speed_test '36646' '河南郑州５Ｇ' '联通'
-		speed_test '41009' '湖北武汉５Ｇ' '联通'
-		speed_test '5485'  '湖北武汉' '联通'
-		speed_test '4870'  '湖南长沙' '联通'
-		speed_test '26677' '湖南株洲' '联通'
-		speed_test '9484'  '吉林长春' '联通'
-		speed_test '13704' '江苏南京' '联通'
-		speed_test '45170' '江苏无锡' '联通'
-		speed_test '54625' '江西南昌' '联通'
-		speed_test '37235' '辽宁沈阳' '联通'
-		speed_test '26180' '山东济南５Ｇ' '联通'
-		speed_test '5039'  '山东济南' '联通'
-		speed_test '4863'  '陕西西安' '联通'
-		speed_test '2461'  '四川成都' '联通'
-		speed_test '5103'  '云南昆明' '联通'
-		speed_test '5509'  '宁夏银川' '联通'
-		speed_test '6144'  '新疆乌鲁木齐' '联通'
-
-		speed_test '25858' '北京' '移动'
-		speed_test '17584' '重庆' '移动'
-		speed_test '25637' '上海５Ｇ' '移动'
-		speed_test '30154' '上海' '移动'
-		speed_test '17184' '天津５Ｇ' '移动'
-		speed_test '26404' '安徽合肥５Ｇ' '移动'
-		speed_test '16171' '福建福州' '移动'
-		speed_test '16145' '甘肃兰州' '移动'
-		speed_test '6611'  '广东广州' '移动'
-		speed_test '4515'  '广东深圳' '移动'
-		speed_test '31520' '广东中山' '移动'
-		speed_test '15863' '广西南宁' '移动'
-		speed_test '16398' '贵州贵阳' '移动'
-		speed_test '16503' '海南海口' '移动'
-		speed_test '17223' '河北石家庄' '移动'
-		speed_test '26331' '河南郑州５Ｇ' '移动'
-		speed_test '41910' '河南郑州５Ｇ' '移动'
-		speed_test '44176' '河南郑州' '移动'
-		speed_test '28491' '湖南长沙５Ｇ' '移动'
-		speed_test '16375' '吉林长春' '移动'
-		speed_test '21845' '江苏常州５Ｇ' '移动'
-		speed_test '32291' '江苏常州５Ｇ' '移动'
-		speed_test '27249' '江苏南京５Ｇ' '移动'
-		speed_test '40131' '江苏苏州５Ｇ' '移动'
-		speed_test '26850' '江苏无锡５Ｇ' '移动'
-		speed_test '17320' '江苏镇江５Ｇ' '移动'
-		speed_test '25883' '江西南昌５Ｇ' '移动'
-		speed_test '25728' '辽宁大连' '移动'
-		speed_test '16167' '辽宁沈阳' '移动'
-		speed_test '26940' '宁夏银川' '移动'
-		speed_test '31815' '宁夏银川' '移动'
-		speed_test '29083' '青海西宁５Ｇ' '移动'
-		speed_test '25881' '山东济南５Ｇ' '移动'
-		speed_test '27151' '山东临沂５Ｇ' '移动'
-		speed_test '27100' '山东青岛５Ｇ' '移动'
-		speed_test '26501' '山西太原５Ｇ' '移动'
-		speed_test '29105' '陕西西安５Ｇ' '移动'
-		speed_test '26380' '陕西西安' '移动'
-		speed_test '4575'  '四川成都' '移动'
-		speed_test '24337' '四川成都' '移动'
-		speed_test '26728' '云南昆明' '移动'
-		speed_test '18444' '西藏拉萨' '移动'
-		speed_test '17222' '新疆阿勒泰' '移动'
-		speed_test '17227' '新疆和田' '移动'
-		speed_test '17245' '新疆喀什' '移动'
-		speed_test '26938' '新疆乌鲁木齐５Ｇ' '移动'
-		speed_test '16858' '新疆乌鲁木齐' '移动'
-		speed_test '4647'  '浙江杭州' '移动'
-		speed_test '6715'  '浙江宁波５Ｇ' '移动'
-		speed_test '26656' '黑龙江哈尔滨' '移动'
-		speed_test '30232' '内蒙古呼和浩特５Ｇ' '移动'
-		speed_test '27019' '内蒙古呼和浩特' '移动'
-		speed_test '30293' '内蒙古通辽５Ｇ' '移动'
-
-		end=$(date +%s)  
-		rm -rf speedtest*
-		echo "——————————————————————————————————————————————————————————"
-		time=$(( $end - $start ))
-		if [[ $time -gt 60 ]]; then
-			min=$(expr $time / 60)
-			sec=$(expr $time % 60)
-			echo -ne "  测试完成, 本次测速耗时: ${min} 分 ${sec} 秒"
-		else
-			echo -ne "  测试完成, 本次测速耗时: ${time} 秒"
-		fi
-		echo -ne "\n  当前时间: "
-		echo $(TZ=UTC-8 date +%Y-%m-%d" "%H:%M:%S)
+	echo "$LINE"
+	time=$(( $(date +%s) - start ))
+	if [[ $time -gt 60 ]]; then
+		echo "  测试完成, 本次测速耗时: $((time / 60)) 分 $((time % 60)) 秒"
+	else
+		echo "  测试完成, 本次测速耗时: ${time} 秒"
 	fi
-
-	if [[ ${selection} == 3 ]]; then
-		echo "——————————————————————————————————————————————————————————"
-		echo "ID    测速服务器信息       上传/Mbps   下载/Mbps   延迟/ms"
-		start=$(date +%s) 
-
-		speed_test '27377' '北京５Ｇ' '电信'
-		speed_test '28946' '重庆５Ｇ' '电信'
-		speed_test '19076' '重庆' '电信'
-		speed_test '3633'  '上海' '电信'
-		speed_test '34115' '天津５Ｇ' '电信'
-		speed_test '35722' '天津' '电信'
-		speed_test '17145' '安徽合肥５Ｇ' '电信'
-		speed_test '3973'  '甘肃兰州' '电信'
-		speed_test '27594' '广东广州５Ｇ' '电信'
-		speed_test '27810' '广西南宁' '电信'
-		speed_test '41355' '河南郑州５Ｇ' '电信'
-		speed_test '29353' '湖北武汉５Ｇ' '电信'
-		speed_test '23844' '湖北武汉' '电信'
-		speed_test '28225' '湖南长沙５Ｇ' '电信'
-		speed_test '5317'  '江苏连云港５Ｇ' '电信'
-		speed_test '26352' '江苏南京５Ｇ' '电信'
-		speed_test '5396'  '江苏苏州５Ｇ' '电信'
-		speed_test '36663' '江苏镇江５Ｇ' '电信'
-		speed_test '34988' '辽宁沈阳５Ｇ' '电信'
-		speed_test '29026' '四川成都' '电信'
-		speed_test '29071' '四川成都' '电信'
-		speed_test '27575' '新疆乌鲁木齐' '电信'
-		speed_test '7509'  '浙江杭州' '电信'
-		speed_test '24012' '内蒙古呼和浩特' '电信'
-
-		end=$(date +%s)  
-		rm -rf speedtest*
-		echo "——————————————————————————————————————————————————————————"
-		time=$(( $end - $start ))
-		if [[ $time -gt 60 ]]; then
-			min=$(expr $time / 60)
-			sec=$(expr $time % 60)
-			echo -ne "  测试完成, 本次测速耗时: ${min} 分 ${sec} 秒"
-		else
-			echo -ne "  测试完成, 本次测速耗时: ${time} 秒"
-		fi
-		echo -ne "\n  当前时间: "
-		echo $(TZ=UTC-8 date +%Y-%m-%d" "%H:%M:%S)
+	echo "  当前时间: $(TZ=UTC-8 date '+%Y-%m-%d %H:%M:%S')"
+	if [[ $selection == 1 ]]; then
+		echo -e "  ${GREEN}# 三网测速中每个运营商最多测试延迟最低的 ${QUICK_PER_ISP} 个节点，${PLAIN}"
+		echo -e "  ${GREEN}# 如果需要测试全部可用节点，请选择详细测速或单独的运营商${PLAIN}"
 	fi
+	[[ $TESTED -gt 0 ]]
+}
 
-	if [[ ${selection} == 4 ]]; then
-		echo "——————————————————————————————————————————————————————————"
-		echo "ID    测速服务器信息       上传/Mbps   下载/Mbps   延迟/ms"
-		start=$(date +%s) 
-
-		speed_test '5145'  '北京' '联通'
-		speed_test '5505'  '北京' '联通'
-		speed_test '43752' '北京' '联通'
-		speed_test '31985' '重庆' '联通'
-		speed_test '24447' '上海５Ｇ' '联通'
-		speed_test '21005' '上海' '联通'
-		speed_test '27154' '天津５Ｇ' '联通'
-		speed_test '5724'  '安徽合肥' '联通'
-		speed_test '4884'  '福建福州' '联通'
-		speed_test '4690'  '甘肃兰州' '联通'
-		speed_test '26678' '广东广州５Ｇ' '联通'
-		speed_test '16192' '广东深圳' '联通'
-		speed_test '36646' '河南郑州５Ｇ' '联通'
-		speed_test '41009' '湖北武汉５Ｇ' '联通'
-		speed_test '5485'  '湖北武汉' '联通'
-		speed_test '4870'  '湖南长沙' '联通'
-		speed_test '26677' '湖南株洲' '联通'
-		speed_test '9484'  '吉林长春' '联通'
-		speed_test '13704' '江苏南京' '联通'
-		speed_test '45170' '江苏无锡' '联通'
-		speed_test '54625' '江西南昌' '联通'
-		speed_test '37235' '辽宁沈阳' '联通'
-		speed_test '26180' '山东济南５Ｇ' '联通'
-		speed_test '5039'  '山东济南' '联通'
-		speed_test '4863'  '陕西西安' '联通'
-		speed_test '2461'  '四川成都' '联通'
-		speed_test '5103'  '云南昆明' '联通'
-		speed_test '5509'  '宁夏银川' '联通'
-		speed_test '6144'  '新疆乌鲁木齐' '联通'
-
-		end=$(date +%s)  
-		rm -rf speedtest*
-		echo "——————————————————————————————————————————————————————————"
-		time=$(( $end - $start ))
-		if [[ $time -gt 60 ]]; then
-			min=$(expr $time / 60)
-			sec=$(expr $time % 60)
-			echo -ne "  测试完成, 本次测速耗时: ${min} 分 ${sec} 秒"
-		else
-			echo -ne "  测试完成, 本次测速耗时: ${time} 秒"
-		fi
-		echo -ne "\n  当前时间: "
-		echo $(TZ=UTC-8 date +%Y-%m-%d" "%H:%M:%S)
-	fi
-
-	if [[ ${selection} == 5 ]]; then
-		echo "——————————————————————————————————————————————————————————"
-		echo "ID    测速服务器信息       上传/Mbps   下载/Mbps   延迟/ms"
-		start=$(date +%s) 
-
-		speed_test '25858' '北京' '移动'
-		speed_test '17584' '重庆' '移动'
-		speed_test '25637' '上海５Ｇ' '移动'
-		speed_test '30154' '上海' '移动'
-		speed_test '17184' '天津５Ｇ' '移动'
-		speed_test '26404' '安徽合肥５Ｇ' '移动'
-		speed_test '16171' '福建福州' '移动'
-		speed_test '16145' '甘肃兰州' '移动'
-		speed_test '6611'  '广东广州' '移动'
-		speed_test '4515'  '广东深圳' '移动'
-		speed_test '31520' '广东中山' '移动'
-		speed_test '15863' '广西南宁' '移动'
-		speed_test '16398' '贵州贵阳' '移动'
-		speed_test '16503' '海南海口' '移动'
-		speed_test '17223' '河北石家庄' '移动'
-		speed_test '26331' '河南郑州５Ｇ' '移动'
-		speed_test '41910' '河南郑州５Ｇ' '移动'
-		speed_test '44176' '河南郑州' '移动'
-		speed_test '28491' '湖南长沙５Ｇ' '移动'
-		speed_test '16375' '吉林长春' '移动'
-		speed_test '21845' '江苏常州５Ｇ' '移动'
-		speed_test '32291' '江苏常州５Ｇ' '移动'
-		speed_test '27249' '江苏南京５Ｇ' '移动'
-		speed_test '40131' '江苏苏州５Ｇ' '移动'
-		speed_test '26850' '江苏无锡５Ｇ' '移动'
-		speed_test '17320' '江苏镇江５Ｇ' '移动'
-		speed_test '25883' '江西南昌５Ｇ' '移动'
-		speed_test '25728' '辽宁大连' '移动'
-		speed_test '16167' '辽宁沈阳' '移动'
-		speed_test '26940' '宁夏银川' '移动'
-		speed_test '31815' '宁夏银川' '移动'
-		speed_test '29083' '青海西宁５Ｇ' '移动'
-		speed_test '25881' '山东济南５Ｇ' '移动'
-		speed_test '27151' '山东临沂５Ｇ' '移动'
-		speed_test '27100' '山东青岛５Ｇ' '移动'
-		speed_test '26501' '山西太原５Ｇ' '移动'
-		speed_test '29105' '陕西西安５Ｇ' '移动'
-		speed_test '26380' '陕西西安' '移动'
-		speed_test '4575'  '四川成都' '移动'
-		speed_test '24337' '四川成都' '移动'
-		speed_test '26728' '云南昆明' '移动'
-		speed_test '18444' '西藏拉萨' '移动'
-		speed_test '17222' '新疆阿勒泰' '移动'
-		speed_test '17227' '新疆和田' '移动'
-		speed_test '17245' '新疆喀什' '移动'
-		speed_test '26938' '新疆乌鲁木齐５Ｇ' '移动'
-		speed_test '16858' '新疆乌鲁木齐' '移动'
-		speed_test '4647'  '浙江杭州' '移动'
-		speed_test '6715'  '浙江宁波５Ｇ' '移动'
-		speed_test '26656' '黑龙江哈尔滨' '移动'
-		speed_test '30232' '内蒙古呼和浩特５Ｇ' '移动'
-		speed_test '27019' '内蒙古呼和浩特' '移动'
-		speed_test '30293' '内蒙古通辽５Ｇ' '移动'
-
-		end=$(date +%s)  
-		rm -rf speedtest*
-		echo "——————————————————————————————————————————————————————————"
-		time=$(( $end - $start ))
-		if [[ $time -gt 60 ]]; then
-			min=$(expr $time / 60)
-			sec=$(expr $time % 60)
-			echo -ne "  测试完成, 本次测速耗时: ${min} 分 ${sec} 秒"
-		else
-			echo -ne "  测试完成, 本次测速耗时: ${time} 秒"
-		fi
-		echo -ne "\n  当前时间: "
-		echo $(TZ=UTC-8 date +%Y-%m-%d" "%H:%M:%S)
-	fi
+cleanup() {
+	local pids
+	pids=$(jobs -p)
+	[[ -n $pids ]] && kill $pids 2> /dev/null
+	[[ -n $WORKDIR ]] && rm -rf "$WORKDIR"
 }
 
 runall() {
-	checkroot;
-	checksystem;
-	checkpython;
-	checkcurl;
-	checkwget;
-	checkspeedtest;
-	clear
-	speed_test;
-	preinfo;
-	selecttest;
-	runtest;
-	rm -rf speedtest*
+	checkcurl
+	WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/superspeed.XXXXXX") || exit 1
+	trap cleanup EXIT
+	trap 'echo; exit 130' INT TERM
+	truncate -s 1G "$WORKDIR/zero"    # 稀疏文件，不占用磁盘空间
+	[[ -t 1 ]] && clear
+	preinfo
+	selecttest
+	runtest
 }
 
 runall
